@@ -1,11 +1,15 @@
+require('dotenv').config();
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const cors = require('cors');
+const jwt = require('jsonwebtoken');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const USERS_FILE = path.join(__dirname, 'users.json');
+const JWT_SECRET = process.env.JWT_SECRET || 'default_secret_key';
+const JWT_EXPIRES_IN = '30s';
 
 // Middleware
 app.use(cors());
@@ -51,7 +55,76 @@ const userExists = (users, dpi, email, excludeDpi = null) => {
     );
 };
 
-// POST /users - Crear nuevo usuario
+// Middleware de autenticación JWT
+const authenticateToken = (req, res, next) => {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
+
+    if (!token) {
+        return res.status(401).json({
+            error: 'Token de autenticación no proporcionado'
+        });
+    }
+
+    jwt.verify(token, JWT_SECRET, (err, user) => {
+        if (err) {
+            if (err.name === 'TokenExpiredError') {
+                return res.status(403).json({
+                    error: 'Token expirado'
+                });
+            }
+            return res.status(403).json({
+                error: 'Token inválido'
+            });
+        }
+        req.user = user;
+        next();
+    });
+};
+
+// POST /login - Autenticación de usuario
+app.post('/login', (req, res) => {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+        return res.status(400).json({
+            error: 'Email y password son requeridos'
+        });
+    }
+
+    const users = readUsers();
+    const user = users.find(u => u.email === email && u.password === password);
+
+    if (!user) {
+        return res.status(401).json({
+            error: 'Credenciales inválidas'
+        });
+    }
+
+    // Generar token JWT
+    const token = jwt.sign(
+        { 
+            dpi: user.dpi, 
+            email: user.email,
+            name: user.name 
+        },
+        JWT_SECRET,
+        { expiresIn: JWT_EXPIRES_IN }
+    );
+
+    res.json({
+        message: 'Autenticación exitosa',
+        token,
+        expiresIn: JWT_EXPIRES_IN,
+        user: {
+            dpi: user.dpi,
+            name: user.name,
+            email: user.email
+        }
+    });
+});
+
+// POST /users - Crear nuevo usuario (NO PROTEGIDO - para registro)
 app.post('/users', (req, res) => {
     const { dpi, name, email, password } = req.body;
 
@@ -114,8 +187,8 @@ app.post('/users', (req, res) => {
     });
 });
 
-// GET /users - Listar usuarios con filtros y paginación
-app.get('/users', (req, res) => {
+// GET /users - Listar usuarios (PROTEGIDO)
+app.get('/users', authenticateToken, (req, res) => {
     const { name, email, limit, offset } = req.query;
     let users = readUsers();
 
@@ -147,8 +220,8 @@ app.get('/users', (req, res) => {
     });
 });
 
-// PUT /users/:dpi - Actualizar usuario
-app.put('/users/:dpi', (req, res) => {
+// PUT /users/:dpi - Actualizar usuario (PROTEGIDO)
+app.put('/users/:dpi', authenticateToken, (req, res) => {
     const { dpi } = req.params;
     const { name, email, password, newDpi } = req.body;
 
@@ -235,8 +308,8 @@ app.put('/users/:dpi', (req, res) => {
     });
 });
 
-// DELETE /users/:dpi - Eliminar usuario
-app.delete('/users/:dpi', (req, res) => {
+// DELETE /users/:dpi - Eliminar usuario (PROTEGIDO)
+app.delete('/users/:dpi', authenticateToken, (req, res) => {
     const { dpi } = req.params;
 
     // Validar formato del DPI
@@ -270,13 +343,14 @@ app.delete('/users/:dpi', (req, res) => {
 // Ruta de salud
 app.get('/', (req, res) => {
     res.json({
-        message: 'API de Gestión de Usuarios',
-        version: '1.0.0',
+        message: 'API de Gestión de Usuarios con JWT',
+        version: '2.0.0',
         endpoints: {
-            'POST /users': 'Crear nuevo usuario',
-            'GET /users': 'Listar usuarios (con filtros y paginación)',
-            'PUT /users/:dpi': 'Actualizar usuario',
-            'DELETE /users/:dpi': 'Eliminar usuario'
+            'POST /login': 'Autenticar usuario y obtener token',
+            'POST /users': 'Crear nuevo usuario (público)',
+            'GET /users': 'Listar usuarios (requiere token)',
+            'PUT /users/:dpi': 'Actualizar usuario (requiere token)',
+            'DELETE /users/:dpi': 'Eliminar usuario (requiere token)'
         }
     });
 });
